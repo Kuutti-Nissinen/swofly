@@ -1,0 +1,81 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#090d18">
+  <meta name="description" content="Swofly transforms any webpage into clean, AI-ready Markdown. Free and open source.">
+  <title>Swofly – URL to Markdown</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="header">
+    <a class="logo" href="/">swofly<span>.</span></a>
+    <nav>
+      <a href="https://github.com/Kuutti-Nissinen/swofly">GitHub ↗</a>
+      <a href="#about">About</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="tag">✦ FREE & OPEN SOURCE</div>
+
+      <h1>Any webpage.<br><span>Clean Markdown.</span></h1>
+
+      <p class="subtitle">
+        Turn websites into clean, AI-ready Markdown.
+        Built for ChatGPT, Claude, Gemini and developers.
+      </p>
+
+      <form id="convert-form" class="converter">
+        <label for="url-input">Enter a webpage URL</label>
+        <div class="input-row">
+          <input
+            id="url-input"
+            type="url"
+            placeholder="https://example.com/article"
+            required
+          >
+          <button id="convert-button" type="submit">Convert →</button>
+        </div>
+      </form>
+
+      <div id="status" class="status" aria-live="polite"></div>
+
+      <section id="result-section" class="result hidden">
+        <div class="result-header">
+          <h2>Markdown output</h2>
+          <button id="copy-button" type="button">Copy</button>
+        </div>
+        <pre id="markdown-output"></pre>
+      </section>
+
+      <div class="features">
+        <div>⚡ Fast conversion</div>
+        <div>🔓 Open source</div>
+        <div>🤖 AI-ready output</div>
+      </div>
+    </section>
+
+    <section id="about" class="about">
+      <h2>Made for the AI era.</h2>
+      <p>
+        Swofly extracts readable content from webpages
+        and converts it into lightweight Markdown.
+        No API key required.
+      </p>
+    </section>
+  </main>
+
+  <footer>
+    <span>© 2026 Swofly</span>
+    <a href="https://github.com/Kuutti-Nissinen/swofly">
+      Open source on GitHub
+    </a>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
