@@ -1,0 +1,13 @@
+
+{
+  "name": "swofly",
+  "version": "1.0.0",
+  "private": false,
+  "description": "Free open-source URL to Markdown converter",
+  "scripts": {
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
