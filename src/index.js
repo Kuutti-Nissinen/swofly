@@ -4,14 +4,16 @@ import { Defuddle } from "defuddle/node";
 import TurndownService from "turndown";
 import { gfm } from "@joplin/turndown-plugin-gfm";
 
-const VERSION = "2.1.0";
+const VERSION = "2.2.0";
 const MAX_HTML_SIZE = 1_000_000;
 const MAX_OUTPUT_SIZE = 500_000;
-const TIMEOUT_MS = 8000;
+const MAX_REDIRECTS = 5;
+const TIMEOUT_MS = 10000;
 
 const HTML_HEADERS = {
-  "User-Agent": "Swofly/2.1 (+https://swofly.com)",
-  "Accept": "text/html,application/xhtml+xml"
+  "User-Agent": "Swofly/2.2 (+https://swofly.com)",
+  "Accept": "text/html,application/xhtml+xml",
+  "Accept-Language": "en-US,en;q=0.8"
 };
 
 const turndown = new TurndownService({
@@ -30,14 +32,24 @@ function json(data, status = 200) {
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       "Access-Control-Allow-Origin": "*",
-      "Cache-Control": "no-store"
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff"
     }
   });
 }
 
 function isSafeUrl(url) {
-  if (!["http:", "https:"].includes(url.protocol)) return false;
-  if (url.username || url.password) return false;
+  if (!["http:", "https:"].includes(url.protocol)) {
+    return false;
+  }
+
+  if (url.username || url.password) {
+    return false;
+  }
+
+  if (url.port && !["80", "443"].includes(url.port)) {
+    return false;
+  }
 
   const host = url.hostname.toLowerCase();
 
@@ -47,68 +59,107 @@ function isSafeUrl(url) {
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
     host.endsWith(".internal") ||
+    host.endsWith(".test") ||
+    host === "metadata.google.internal" ||
     host === "swofly.com" ||
     host.endsWith(".swofly.com") ||
     host.endsWith(".workers.dev") ||
     /^\d+\.\d+\.\d+\.\d+$/.test(host) ||
     host.includes(":")
-  ) return false;
+  ) {
+    return false;
+  }
 
   return true;
 }
 
 async function fetchPage(target) {
-  const response = await fetch(target, {
-    headers: HTML_HEADERS,
-    redirect: "follow",
-    signal: AbortSignal.timeout(TIMEOUT_MS)
-  });
+  let currentUrl = new URL(target);
 
-  if (!response.ok) {
-    throw new Error(`FETCH_${response.status}`);
-  }
+  for (let i = 0; i <= MAX_REDIRECTS; i++) {
+    if (!isSafeUrl(currentUrl)) {
+      throw new Error("URL_NOT_ALLOWED");
+    }
 
-  const type = response.headers.get("content-type") || "";
+    const response = await fetch(currentUrl.href, {
+      method: "GET",
+      headers: HTML_HEADERS,
+      redirect: "manual",
+      signal: AbortSignal.timeout(TIMEOUT_MS)
+    });
 
-  if (!type.includes("text/html") &&
-      !type.includes("application/xhtml+xml")) {
-    throw new Error("INVALID_CONTENT_TYPE");
-  }
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get("location");
 
-  const reader = response.body.getReader();
-  const chunks = [];
-  let total = 0;
+      await response.body?.cancel();
 
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      total += value.byteLength;
-
-      if (total > MAX_HTML_SIZE) {
-        await reader.cancel();
-        throw new Error("PAGE_TOO_LARGE");
+      if (!location || i === MAX_REDIRECTS) {
+        throw new Error("TOO_MANY_REDIRECTS");
       }
 
-      chunks.push(value);
+      currentUrl = new URL(location, currentUrl);
+      continue;
     }
-  } finally {
-    reader.releaseLock();
+
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("FETCH_FAILED");
+    }
+
+    const contentType =
+      response.headers.get("content-type") || "";
+
+    if (
+      !contentType.includes("text/html") &&
+      !contentType.includes("application/xhtml+xml")
+    ) {
+      await response.body?.cancel();
+      throw new Error("INVALID_CONTENT_TYPE");
+    }
+
+    const reader = response.body?.getReader();
+
+    if (!reader) {
+      throw new Error("EMPTY_RESPONSE");
+    }
+
+    const chunks = [];
+    let total = 0;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+
+        if (done) break;
+
+        total += value.byteLength;
+
+        if (total > MAX_HTML_SIZE) {
+          await reader.cancel();
+          throw new Error("PAGE_TOO_LARGE");
+        }
+
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+
+    return {
+      html: new TextDecoder().decode(bytes),
+      finalUrl: currentUrl.href
+    };
   }
 
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.length;
-  }
-
-  return {
-    html: new TextDecoder().decode(bytes),
-    finalUrl: response.url || target
-  };
+  throw new Error("TOO_MANY_REDIRECTS");
 }
 
 async function convertPage(target) {
@@ -139,9 +190,9 @@ async function convertPage(target) {
     `<html><body>${content}</body></html>`
   );
 
-  const markdown = turndown.turndown(
-    contentDocument.body
-  ).trim();
+  const markdown = turndown
+    .turndown(contentDocument.body)
+    .trim();
 
   if (!markdown) {
     throw new Error("NO_CONTENT");
@@ -165,27 +216,21 @@ async function convertPage(target) {
 }
 
 function errorResponse(error) {
-  const message = error.message || "";
-
-  if (message.startsWith("FETCH_")) {
-    return json({
-      error: "Could not retrieve webpage",
-      upstreamStatus: Number(message.slice(6))
-    }, 502);
-  }
-
   const errors = {
+    URL_NOT_ALLOWED: ["URL is not allowed", 403],
+    TOO_MANY_REDIRECTS: ["Too many redirects", 502],
+    FETCH_FAILED: ["Could not retrieve webpage", 502],
     INVALID_CONTENT_TYPE: ["Only HTML pages are supported", 415],
     PAGE_TOO_LARGE: ["Webpage exceeds size limit", 413],
+    EMPTY_RESPONSE: ["Empty webpage response", 502],
     NO_CONTENT: ["No readable content found", 422],
-    OUTPUT_TOO_LARGE: ["Markdown output exceeds size limit", 413
-    ]
+    OUTPUT_TOO_LARGE: ["Markdown output exceeds size limit", 413]
   };
 
-  const [description, status] = errors[message] ||
+  const [message, status] = errors[error.message] ||
     ["Unable to process webpage", 502];
 
-  return json({ error: description }, status);
+  return json({ error: message }, status);
 }
 
 export default {
@@ -247,7 +292,8 @@ export default {
           headers: {
             ...cors,
             "Content-Type": "text/markdown; charset=utf-8",
-            "Cache-Control": "no-store"
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff"
           }
         });
       } catch (error) {
