@@ -4,14 +4,14 @@ import { Defuddle } from "defuddle/node";
 import TurndownService from "turndown";
 import { gfm } from "@joplin/turndown-plugin-gfm";
 
-const VERSION = "2.2.0";
+const VERSION = "2.3.0";
 const MAX_HTML_SIZE = 1_000_000;
 const MAX_OUTPUT_SIZE = 500_000;
 const MAX_REDIRECTS = 5;
 const TIMEOUT_MS = 10000;
 
 const HTML_HEADERS = {
-  "User-Agent": "Swofly/2.2 (+https://swofly.com)",
+  "User-Agent": "Swofly/2.3 (+https://swofly.com)",
   "Accept": "text/html,application/xhtml+xml",
   "Accept-Language": "en-US,en;q=0.8"
 };
@@ -21,10 +21,61 @@ const turndown = new TurndownService({
   codeBlockStyle: "fenced",
   bulletListMarker: "-",
   emDelimiter: "*",
-  strongDelimiter: "**"
+  strongDelimiter: "**",
+  linkStyle: "inlined"
 });
 
 turndown.use(gfm);
+
+// Preserve image alternative text and absolute URLs.
+turndown.addRule("images", {
+  filter: "img",
+  replacement(content, node) {
+    const src = node.getAttribute("src");
+    const alt = node.getAttribute("alt") || "";
+
+    if (!src) return "";
+
+    return `![${alt}](${src})`;
+  }
+});
+
+// Preserve code language identifiers.
+turndown.addRule("fencedCode", {
+  filter(node) {
+    return (
+      node.nodeName === "PRE" &&
+      node.querySelector("code")
+    );
+  },
+  replacement(content, node) {
+    const code = node.querySelector("code");
+    const classes = code?.getAttribute("class") || "";
+
+    const match = classes.match(
+      /(?:language-|lang-)([\w+-]+)/
+    );
+
+    const language = match ? match[1] : "";
+
+    const value = code?.textContent || node.textContent || "";
+
+    return `\n\n\`\`\`${language}\n${value.trimEnd()}\n\`\`\`\n\n`;
+  }
+});
+
+// Keep footnote links readable.
+turndown.addRule("footnoteLinks", {
+  filter(node) {
+    return (
+      node.nodeName === "A" &&
+      node.getAttribute("href")?.startsWith("#fn:")
+    );
+  },
+  replacement(content) {
+    return `[${content.trim()}](#footnote)`;
+  }
+});
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
@@ -175,7 +226,7 @@ async function convertPage(target) {
       useAsync: false,
       removeHiddenElements: true,
       removeLowScoring: true,
-      removeSmallImages: true,
+      removeSmallImages: false,
       standardize: true
     }
   );
