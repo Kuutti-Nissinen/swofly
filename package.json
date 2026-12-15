@@ -1,7 +1,7 @@
 
 {
   "name": "swofly",
-  "version": "1.0.0",
+  "version": "2.1.0",
   "private": false,
   "type": "module",
   "description": "Free open-source URL to Markdown converter",
@@ -9,8 +9,10 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
+    "@joplin/turndown-plugin-gfm": "^1.0.2",
     "defuddle": "^0.19.6",
-    "linkedom": "^0.18.15"
+    "linkedom": "^0.18.15",
+    "turndown": "^7.2.0"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
