@@ -3,9 +3,14 @@
   "name": "swofly",
   "version": "1.0.0",
   "private": false,
+  "type": "module",
   "description": "Free open-source URL to Markdown converter",
   "scripts": {
     "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "defuddle": "^0.19.6",
+    "linkedom": "^0.18.15"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
