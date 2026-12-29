@@ -1,0 +1,25 @@
+name = "swofly"
+main = "src/worker.ts"
+compatibility_date = "2025-01-01"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+run_worker_first = true
+
+[[durable_objects.bindings]]
+name = "TRANSFER_COORDINATOR"
+class_name = "TransferCoordinator"
+
+[[durable_objects.bindings]]
+name = "RATE_LIMITER"
+class_name = "RateLimiter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TransferCoordinator", "RateLimiter"]
+
+[vars]
+APP_URL = "https://swofly.com"
+DEFAULT_TTL_SECONDS = "600"
+MAX_FILE_SIZE_BYTES = "2097152"
