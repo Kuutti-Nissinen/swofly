@@ -184,6 +184,7 @@ export function App() {
     }
   }, []);
 
+  // Laskuri vanhenemisajalle aktiivisen välilehden mukaan
   useEffect(() => {
     const expiresAt =
       activeTab === "send"
@@ -378,8 +379,13 @@ export function App() {
               setUiState("idle");
             }}
             aria-label="Swofly.com home"
-            className="flex min-w-0 shrink items-center gap-1.5"
+            className="flex min-w-0 shrink items-center gap-2.5"
           >
+            <img
+              src="/logo.png"
+              alt="Swofly.com logo"
+              className="h-7 w-7 sm:h-8 sm:w-8 rounded-lg object-contain shrink-0"
+            />
             <span
               className="truncate text-base tracking-[-0.5px] text-[#f4f7fb] sm:text-[21px] font-bold"
               style={{ fontFamily: "'Poppins', sans-serif" }}
@@ -390,7 +396,7 @@ export function App() {
 
           <div className="flex items-center gap-3 text-xs text-[#8fa3c4]">
             <a
-              href="https://github.com"
+              href="https://github.com/kuutti-nissinen/Swofly"
               target="_blank"
               rel="noreferrer"
               className="hover:text-white transition"
@@ -421,6 +427,7 @@ export function App() {
             onClick={() => {
               setActiveTab("send");
               setNotice(null);
+              setUiState(createdTransfer ? "upload_complete" : "idle");
             }}
             className={`min-w-0 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
               activeTab === "send"
@@ -435,6 +442,7 @@ export function App() {
             onClick={() => {
               setActiveTab("receive");
               setNotice(null);
+              setUiState(retrievedTransfer ? "success" : "idle");
             }}
             className={`min-w-0 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
               activeTab === "receive"
@@ -566,7 +574,10 @@ export function App() {
                 onChange={(e) => setOneTime(e.target.checked)}
                 className="rounded border-[#8fb3e8]/20 bg-[#0d192f] text-[#f97316] focus:ring-0"
               />
-              <label htmlFor="oneTime" className="text-sm text-[#d7e3f4] cursor-pointer">
+              <label
+                htmlFor="oneTime"
+                className="text-sm text-[#d7e3f4] cursor-pointer"
+              >
                 One-time transfer (delete immediately after opening)
               </label>
             </div>
@@ -642,8 +653,9 @@ export function App() {
 
             {pendingUrlCode && !retrievedTransfer && (
               <div className="rounded-xl bg-[#193158] p-3 text-xs text-[#d7e3f4]">
-                Link detected for code <strong className="font-mono">{pendingUrlCode}</strong>.
-                Press Open below to view it.
+                Link detected for code{" "}
+                <strong className="font-mono">{pendingUrlCode}</strong>. Press
+                Open below to view it.
               </div>
             )}
 
@@ -753,13 +765,22 @@ export function App() {
       {/* Footer */}
       <footer className="border-t border-[#8fb3e8]/15 bg-[#0d192f]/40 py-6 text-center text-xs text-[#8fa3c4]">
         <div className="max-w-3xl mx-auto px-4 space-y-2">
-          <p>Items are deleted automatically after 10 minutes. Connection uses HTTPS.</p>
+          <p>
+            Items are deleted automatically after 10 minutes. Connection uses
+            HTTPS.
+          </p>
           <div className="flex justify-center gap-4 text-[#d7e3f4]">
-            <a href="/privacy" className="hover:underline">Privacy</a>
+            <a href="/privacy" className="hover:underline">
+              Privacy
+            </a>
             <span>•</span>
-            <a href="/security" className="hover:underline">Security</a>
+            <a href="/security" className="hover:underline">
+              Security
+            </a>
             <span>•</span>
-            <a href="/license" className="hover:underline">MIT License</a>
+            <a href="/license" className="hover:underline">
+              MIT License
+            </a>
           </div>
           <p className="text-slate-500 pt-2">Swofly.com</p>
         </div>
