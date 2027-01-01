@@ -23,3 +23,8 @@ new_sqlite_classes = ["TransferCoordinator", "RateLimiter"]
 APP_URL = "https://swofly.com"
 DEFAULT_TTL_SECONDS = "600"
 MAX_FILE_SIZE_BYTES = "2097152"
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+persist = true
