@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import type {
   CreatedTransferResponse,
@@ -53,6 +53,21 @@ function getSingleHttpUrl(text: string): string | null {
   }
 }
 
+function base64ToBlobUrl(base64: string, mimeType: string): string {
+  const binaryString = atob(base64);
+  const len = binaryString.length;
+  const bytes = new Uint8Array(len);
+
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+
+  const blob = new Blob([bytes], {
+    type: mimeType || "application/octet-stream",
+  });
+  return URL.createObjectURL(blob);
+}
+
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("send");
   const [textInput, setTextInput] = useState("");
@@ -61,6 +76,7 @@ export function App() {
   const [isDragging, setIsDragging] = useState(false);
 
   const [receiveCode, setReceiveCode] = useState("");
+  const [pendingUrlCode, setPendingUrlCode] = useState<string | null>(null);
   const [uiState, setUiState] = useState<TransferUiState>("idle");
   const [notice, setNotice] = useState<string | null>(null);
   const [createdTransfer, setCreatedTransfer] =
@@ -72,8 +88,34 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sendFormRef = useRef<HTMLFormElement | null>(null);
 
+  // Luo paikallinen Blob-osoite kertakäyttöisille (oneTime) base64-tiedostoille
+  const oneTimeBlobUrl = useMemo(() => {
+    if (!retrievedTransfer?.fileBase64) return null;
+    try {
+      return base64ToBlobUrl(
+        retrievedTransfer.fileBase64,
+        retrievedTransfer.fileMeta?.mimeType ?? "application/octet-stream"
+      );
+    } catch {
+      return null;
+    }
+  }, [retrievedTransfer?.fileBase64, retrievedTransfer?.fileMeta?.mimeType]);
+
+  // Vapauta Blob-muisti, kun siirto suljetaan tai vaihtuu
+  useEffect(() => {
+    return () => {
+      if (oneTimeBlobUrl) {
+        URL.revokeObjectURL(oneTimeBlobUrl);
+      }
+    };
+  }, [oneTimeBlobUrl]);
+
+  const effectiveDownloadUrl =
+    retrievedTransfer?.downloadUrl ?? oneTimeBlobUrl ?? null;
+
   const fetchTransferByCode = useCallback(async (rawCode: string) => {
     setNotice(null);
+    setPendingUrlCode(null);
     const code = rawCode.trim().toUpperCase();
 
     if (!code) {
@@ -113,7 +155,7 @@ export function App() {
           const body = (await res.json()) as { error?: string };
           if (body?.error) message = body.error;
         } catch {
-          // Keep the default message.
+          // Säilytetään oletusviesti
         }
 
         setUiState("network_error");
@@ -130,6 +172,7 @@ export function App() {
     }
   }, []);
 
+  // Esitäytä koodi URL-parametrista
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const codeFromUrl = params.get("code")?.trim().toUpperCase();
@@ -137,9 +180,9 @@ export function App() {
     if (codeFromUrl) {
       setActiveTab("receive");
       setReceiveCode(codeFromUrl);
-      void fetchTransferByCode(codeFromUrl);
+      setPendingUrlCode(codeFromUrl);
     }
-  }, [fetchTransferByCode]);
+  }, []);
 
   useEffect(() => {
     const expiresAt =
@@ -182,6 +225,9 @@ export function App() {
     if (error) {
       setNotice(error);
       setSelectedFile(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
       return;
     }
 
@@ -191,10 +237,32 @@ export function App() {
 
   const handleCopy = async (value: string, label: string) => {
     try {
-      await navigator.clipboard.writeText(value);
-      setNotice(`${label} copied.`);
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(value);
+        setNotice(`${label} copied.`);
+        return;
+      }
+      throw new Error("Clipboard API unavailable");
     } catch {
-      setNotice(`Copy ${label.toLowerCase()} manually.`);
+      try {
+        const textArea = document.createElement("textarea");
+        textArea.value = value;
+        textArea.style.position = "fixed";
+        textArea.style.left = "-9999px";
+        textArea.setAttribute("readonly", "");
+        document.body.appendChild(textArea);
+        textArea.select();
+        const copied = document.execCommand("copy");
+        document.body.removeChild(textArea);
+
+        if (copied) {
+          setNotice(`${label} copied.`);
+        } else {
+          setNotice(`Copy ${label.toLowerCase()} manually.`);
+        }
+      } catch {
+        setNotice(`Copy ${label.toLowerCase()} manually.`);
+      }
     }
   };
 
@@ -219,9 +287,11 @@ export function App() {
 
     try {
       const formData = new FormData();
+      formData.append("text", textInput.trim());
 
-      if (textInput.trim()) formData.append("text", textInput.trim());
-      if (selectedFile) formData.append("file", selectedFile);
+      if (selectedFile) {
+        formData.append("file", selectedFile);
+      }
       formData.append("oneTime", String(oneTime));
 
       const res = await fetch("/api/transfers", {
@@ -242,7 +312,7 @@ export function App() {
           const body = (await res.json()) as { error?: string };
           if (body?.error) message = body.error;
         } catch {
-          // Keep the default message.
+          // Säilytetään oletusviesti
         }
 
         setUiState("network_error");
@@ -289,9 +359,10 @@ export function App() {
     : null;
 
   return (
-    <div className="flex min-h-screen flex-col overflow-x-hidden bg-[#0d192f] font-normal text-[#e8eef7]">
-      <header className="border-b border-[#8fb3e8]/15 bg-[#193158]/95 backdrop-blur">
-        <div className="relative mx-auto flex min-h-16 w-full max-w-7xl items-center justify-between gap-2 px-3 py-2 sm:min-h-20 sm:gap-4 sm:px-8">
+    <div className="min-h-screen bg-[#091120] text-[#f4f7fb] flex flex-col justify-between selection:bg-[#7dd3fc]/30">
+      {/* Header */}
+      <header className="border-b border-[#8fb3e8]/15 bg-[#0d192f]/60 backdrop-blur-md sticky top-0 z-20">
+        <div className="max-w-3xl mx-auto px-4 py-3.5 flex items-center justify-between">
           <a
             href="/"
             onClick={(e) => {
@@ -299,65 +370,59 @@ export function App() {
                 e.preventDefault();
                 window.history.replaceState({}, "", "/");
               }
-
               setActiveTab("send");
               setReceiveCode("");
+              setPendingUrlCode(null);
               setRetrievedTransfer(null);
               setNotice(null);
               setUiState("idle");
             }}
             aria-label="Swofly.com home"
-            className="z-10 flex min-w-0 shrink items-center gap-0.5"
+            className="flex min-w-0 shrink items-center gap-1.5"
           >
-            <img
-              src="/logo.png"
-              alt=""
-              className="h-9 w-9 shrink-0 object-contain sm:h-12 sm:w-12"
-              width="48"
-              height="48"
-            />
             <span
-              className="truncate text-base tracking-[-0.5px] text-[#f4f7fb] sm:text-[21px]"
+              className="truncate text-base tracking-[-0.5px] text-[#f4f7fb] sm:text-[21px] font-bold"
               style={{ fontFamily: "'Poppins', sans-serif" }}
             >
               Swofly.com
             </span>
           </a>
 
-          <a
-            href="https://github.com/kuutti-nissinen/swofly"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="absolute left-1/2 top-1/2 max-w-[42vw] -translate-x-1/2 -translate-y-1/2 truncate rounded-full px-2 py-1 text-center text-[10px] text-[#bae6fd] transition hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#7dd3fc] sm:max-w-none sm:px-3 sm:text-sm"
-          >
-            Open Source on GitHub
-          </a>
-
-          <span className="z-10 shrink-0 rounded-full border border-[#7dd3fc]/25 bg-[#244375] px-2 py-1 text-[10px] text-[#bae6fd] sm:px-3.5 sm:text-xs">
-            <span className="sm:hidden">100% Free • No Ads • No Sign-up</span>
-            <span className="hidden sm:inline">100% Free • No Ads • No Sign-up</span>
-          </span>
+          <div className="flex items-center gap-3 text-xs text-[#8fa3c4]">
+            <a
+              href="https://github.com"
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-white transition"
+            >
+              GitHub
+            </a>
+            <span>•</span>
+            <span>Free • No Ads</span>
+          </div>
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-xl flex-1 space-y-5 px-4 py-7 sm:space-y-6 sm:px-5 sm:py-10">
-        <div className="space-y-2 text-center">
-          <h1 className="text-2xl font-normal tracking-[-0.3px] text-[#f4f7fb] sm:text-3xl">
+      {/* Main Content */}
+      <main className="max-w-3xl mx-auto w-full px-4 py-8 flex-1 flex flex-col">
+        <div className="text-center mb-8">
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight mb-2">
             Move text or files between devices
           </h1>
-          <p className="text-sm leading-relaxed text-[#b7c7df]">
+          <p className="text-sm text-[#8fa3c4]">
             Simple, calm, and no account needed. Choose what you want to do.
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 rounded-2xl border border-[#8fb3e8]/15 bg-[#193158] p-1.5">
+        {/* Navigation Tabs */}
+        <div className="grid grid-cols-2 gap-2 bg-[#0d192f] p-1.5 rounded-2xl border border-[#8fb3e8]/15 mb-6">
           <button
             type="button"
             onClick={() => {
               setActiveTab("send");
               setNotice(null);
             }}
-            className={`min-w-0 rounded-xl px-2 py-2.5 text-xs transition sm:px-4 sm:text-sm ${
+            className={`min-w-0 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
               activeTab === "send"
                 ? "bg-white text-[#0d192f] shadow-sm"
                 : "text-[#d7e3f4] hover:bg-[#234173] hover:text-white"
@@ -365,14 +430,13 @@ export function App() {
           >
             Send something
           </button>
-
           <button
             type="button"
             onClick={() => {
               setActiveTab("receive");
               setNotice(null);
             }}
-            className={`min-w-0 rounded-xl px-2 py-2.5 text-xs transition sm:px-4 sm:text-sm ${
+            className={`min-w-0 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
               activeTab === "receive"
                 ? "bg-white text-[#0d192f] shadow-sm"
                 : "text-[#d7e3f4] hover:bg-[#234173] hover:text-white"
@@ -382,13 +446,10 @@ export function App() {
           </button>
         </div>
 
+        {/* Notice Banner */}
         {notice && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="flex items-start justify-between gap-3 rounded-xl border border-[#7dd3fc]/30 bg-[#224173] px-4 py-3 text-sm text-[#e0f2fe]"
-          >
-            <span className="min-w-0 break-words">{notice}</span>
+          <div className="mb-6 rounded-xl border border-[#7dd3fc]/30 bg-[#7dd3fc]/10 p-4 text-sm text-[#7dd3fc] flex items-center justify-between gap-3">
+            <span>{notice}</span>
             <button
               type="button"
               onClick={() => setNotice(null)}
@@ -399,277 +460,281 @@ export function App() {
           </div>
         )}
 
+        {/* Active Tab View */}
         {activeTab === "send" ? (
-          <section className="space-y-5 rounded-2xl border border-[#8fb3e8]/15 bg-[#193158] p-4 sm:p-6">
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <h2 className="text-base text-[#f4f7fb]">
-                  Send text, link, or file
-                </h2>
-                <p className="mt-0.5 text-xs text-[#9cb0cf]">
-                  Create a short code or QR link
-                </p>
-              </div>
-
+          <form
+            ref={sendFormRef}
+            onSubmit={handleSendSubmit}
+            className="space-y-6 bg-[#0d192f]/40 border border-[#8fb3e8]/15 p-6 rounded-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold">
+                Send text, link, or file
+              </h2>
               {(textInput || selectedFile || createdTransfer) && (
                 <button
                   type="button"
                   onClick={handleClearSend}
-                  className="shrink-0 text-xs text-[#c5d5ec] underline underline-offset-2 transition hover:text-[#7dd3fc]"
+                  className="text-xs text-[#8fa3c4] hover:text-white underline underline-offset-2"
                 >
                   Clear
                 </button>
               )}
             </div>
 
-            <form
-              ref={sendFormRef}
-              onSubmit={handleSendSubmit}
-              className="space-y-4"
-            >
-              <textarea
-                rows={4}
-                value={textInput}
-                onChange={(e) => setTextInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                    e.preventDefault();
-                    sendFormRef.current?.requestSubmit();
-                  }
-                }}
-                placeholder="Write a note or paste a link here..."
-                className="w-full resize-y rounded-xl border border-[#8fb3e8]/20 bg-[#0d192f] px-4 py-3 text-base text-[#f4f7fb] placeholder:text-[#8fa3c4] focus:border-[#7dd3fc]/70 focus:outline-none transition sm:text-sm"
-              />
+            <textarea
+              rows={4}
+              value={textInput}
+              onChange={(e) => setTextInput(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  sendFormRef.current?.requestSubmit();
+                }
+              }}
+              placeholder="Write a note or paste a link here..."
+              className="w-full resize-y rounded-xl border border-[#8fb3e8]/20 bg-[#0d192f] px-4 py-3 text-base text-[#f4f7fb] placeholder:text-[#8fa3c4] transition focus:border-[#7dd3fc]/70 focus:outline-none sm:text-sm"
+            />
 
-              <div
-                onDragOver={(e) => {
+            {/* File Upload Box */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragging(false);
+                handleFileChange(e.dataTransfer.files?.[0]);
+              }}
+              onClick={() => fileInputRef.current?.click()}
+              role="button"
+              tabIndex={0}
+              aria-label="Choose a file to upload"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
-                  setIsDragging(true);
-                }}
-                onDragLeave={() => setIsDragging(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setIsDragging(false);
-                  handleFileChange(e.dataTransfer.files?.[0]);
-                }}
-                onClick={() => fileInputRef.current?.click()}
-                role="button"
-                tabIndex={0}
-                aria-label="Choose a file to upload"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    fileInputRef.current?.click();
-                  }
-                }}
-                className={`cursor-pointer rounded-xl border border-dashed px-3 py-4 text-center transition sm:px-4 ${
-                  isDragging
-                    ? "border-[#7dd3fc] bg-[#7dd3fc]/10"
-                    : "border-[#8fb3e8]/25 bg-[#0d192f]/80 hover:border-[#7dd3fc]/50 hover:bg-[#0d192f]"
-                }`}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  className="hidden"
-                  onChange={(e) => handleFileChange(e.target.files?.[0])}
-                />
-                <p className="text-sm text-[#e8eef7]">
-                  Add a file{" "}
-                  <span className="text-[#7dd3fc] underline underline-offset-2">
-                    from your device
-                  </span>
-                </p>
-                <p className="mt-1 text-xs leading-relaxed text-[#9cb0cf]">
-                  PNG, JPG, WEBP, GIF, PDF, TXT, CSV, ZIP • Max 2 MB
-                </p>
+                  fileInputRef.current?.click();
+                }
+              }}
+              className={`cursor-pointer rounded-xl border border-dashed px-3 py-4 text-center transition sm:px-4 ${
+                isDragging
+                  ? "border-[#7dd3fc] bg-[#7dd3fc]/10"
+                  : "border-[#8fb3e8]/25 bg-[#0d192f]/80 hover:border-[#7dd3fc]/50 hover:bg-[#0d192f]"
+              }`}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.csv,.zip,image/png,image/jpeg,image/webp,image/gif,application/pdf,text/plain,text/csv,application/zip"
+                className="hidden"
+                onChange={(e) => handleFileChange(e.target.files?.[0])}
+              />
+              <div className="text-sm font-medium text-[#f4f7fb]">
+                {selectedFile ? selectedFile.name : "Add a file"}
+              </div>
+              <div className="text-xs text-[#8fa3c4] mt-1">
+                {selectedFile
+                  ? formatBytes(selectedFile.size)
+                  : "PNG, JPG, WEBP, GIF, PDF, TXT, CSV, ZIP • Max 2 MB"}
               </div>
 
               {selectedFile && (
-                <div className="flex min-w-0 items-center justify-between gap-3 rounded-xl border border-[#7dd3fc]/30 bg-[#0d192f] px-3 py-2.5 text-xs text-[#f4f7fb] sm:px-4">
-                  <div className="min-w-0 truncate">
-                    <span>{selectedFile.name}</span>
-                    <span className="ml-2 text-[#9cb0cf]">
-                      {formatBytes(selectedFile.size)}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedFile(null);
-                      if (fileInputRef.current) {
-                        fileInputRef.current.value = "";
-                      }
-                    }}
-                    className="shrink-0 text-[#7dd3fc] underline underline-offset-2 hover:text-white"
-                  >
-                    Remove
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedFile(null);
+                    if (fileInputRef.current) {
+                      fileInputRef.current.value = "";
+                    }
+                  }}
+                  className="mt-2 text-xs text-[#7dd3fc] underline underline-offset-2 hover:text-white"
+                >
+                  Remove
+                </button>
               )}
+            </div>
 
-              <label className="flex cursor-pointer select-none items-start gap-2.5 pt-0.5 text-xs text-[#d7e3f4]">
-                <input
-                  type="checkbox"
-                  checked={oneTime}
-                  onChange={(e) => setOneTime(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-[#8fb3e8]/40 bg-[#0d192f] text-[#7dd3fc] focus:ring-0"
-                />
-                <span>Delete right after someone opens it</span>
+            {/* One-time toggle */}
+            <div className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                id="oneTime"
+                checked={oneTime}
+                onChange={(e) => setOneTime(e.target.checked)}
+                className="rounded border-[#8fb3e8]/20 bg-[#0d192f] text-[#f97316] focus:ring-0"
+              />
+              <label htmlFor="oneTime" className="text-sm text-[#d7e3f4] cursor-pointer">
+                One-time transfer (delete immediately after opening)
               </label>
+            </div>
 
-              <button
-                type="submit"
-                disabled={uiState === "uploading"}
-                className="w-full rounded-xl bg-[#f97316] px-4 py-3 text-sm text-white shadow-sm transition hover:bg-[#ea580c] disabled:opacity-50"
-              >
-                {uiState === "uploading" ? "Creating code..." : "Get sharing code"}
-              </button>
-            </form>
+            <button
+              type="submit"
+              disabled={uiState === "uploading"}
+              className="w-full rounded-xl bg-[#f97316] px-4 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-[#ea580c] disabled:opacity-50"
+            >
+              {uiState === "uploading" ? "Creating code..." : "Get sharing code"}
+            </button>
 
             {createdTransfer && (
-              <div className="space-y-4 rounded-xl border border-[#8fb3e8]/20 bg-[#0d192f] p-3 sm:p-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-xs text-[#9cb0cf]">Your code</p>
-                    <p className="mt-0.5 break-all font-mono text-xl tracking-widest text-[#7dd3fc] sm:text-2xl">
-                      {createdTransfer.code}
-                    </p>
+              <div className="mt-6 rounded-xl border border-[#8fb3e8]/20 bg-[#091120] p-4 text-center space-y-4">
+                <div>
+                  <div className="text-xs text-[#8fa3c4] uppercase tracking-wider mb-1">
+                    Your code
                   </div>
-
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleCopy(createdTransfer.code, "Code")}
-                      className="rounded-lg bg-[#f97316] px-3 py-1.5 text-xs text-white transition hover:bg-[#ea580c]"
-                    >
-                      Copy code
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleCopy(createdTransfer.shareUrl, "Link")
-                      }
-                      className="rounded-lg border border-[#8fb3e8]/25 bg-[#193158] px-3 py-1.5 text-xs text-[#f4f7fb] transition hover:bg-[#234173]"
-                    >
-                      Copy link
-                    </button>
+                  <div className="text-3xl font-mono font-bold tracking-widest text-[#7dd3fc]">
+                    {createdTransfer.code}
                   </div>
                 </div>
 
-                <div className="flex min-w-0 items-center gap-3 border-t border-[#8fb3e8]/15 pt-4 sm:gap-4">
-                  <div className="shrink-0 rounded-xl bg-[#eef2f8] p-2">
-                    <QRCodeSVG
-                      value={createdTransfer.shareUrl}
-                      size={84}
-                      bgColor="#eef2f8"
-                      fgColor="#193158"
-                    />
-                  </div>
+                <div className="flex justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(createdTransfer.code, "Code")}
+                    className="rounded-lg bg-[#f97316] px-3 py-2 text-xs font-medium text-white transition hover:bg-[#ea580c]"
+                  >
+                    Copy code
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(createdTransfer.shareUrl, "Link")}
+                    className="rounded-lg border border-[#8fb3e8]/25 bg-[#193158] px-3 py-2 text-xs text-[#f4f7fb] transition hover:bg-[#234173]"
+                  >
+                    Copy link
+                  </button>
+                </div>
 
-                  <div className="min-w-0 flex-1 space-y-1 text-xs">
-                    <p className="text-[#e8eef7]">
-                      Scan with your phone or open the link
-                    </p>
-                    <p className="break-all font-mono text-[11px] text-[#9cb0cf]">
-                      {createdTransfer.shareUrl}
-                    </p>
-                    {timeLeft && (
-                      <p className="text-[#7dd3fc]/90">
-                        Expires in {timeLeft}
-                      </p>
-                    )}
+                <div className="flex justify-center py-2">
+                  <div className="bg-white p-2 rounded-xl">
+                    <QRCodeSVG value={createdTransfer.shareUrl} size={120} />
                   </div>
                 </div>
+
+                <div className="text-xs text-[#8fa3c4]">
+                  Scan with your phone or open the link: <br />
+                  <span className="text-[#f4f7fb] truncate block max-w-xs mx-auto">
+                    {createdTransfer.shareUrl}
+                  </span>
+                </div>
+
+                {timeLeft && (
+                  <div className="text-xs text-amber-400">
+                    Expires in {timeLeft}
+                  </div>
+                )}
               </div>
             )}
-          </section>
+          </form>
         ) : (
-          <section className="space-y-5 rounded-2xl border border-[#8fb3e8]/15 bg-[#193158] p-4 sm:p-6">
+          <form
+            onSubmit={handleReceiveSubmit}
+            className="space-y-6 bg-[#0d192f]/40 border border-[#8fb3e8]/15 p-6 rounded-2xl"
+          >
             <div>
-              <h2 className="text-base text-[#f4f7fb]">Open shared item</h2>
-              <p className="mt-0.5 text-xs text-[#b7c7df]">
+              <h2 className="text-base font-semibold mb-1">Open shared item</h2>
+              <p className="text-xs text-[#8fa3c4]">
                 Type the code from the other device
               </p>
             </div>
 
-            <form
-              onSubmit={handleReceiveSubmit}
-              className="flex min-w-0 flex-col gap-2.5 sm:flex-row"
-            >
+            {pendingUrlCode && !retrievedTransfer && (
+              <div className="rounded-xl bg-[#193158] p-3 text-xs text-[#d7e3f4]">
+                Link detected for code <strong className="font-mono">{pendingUrlCode}</strong>.
+                Press Open below to view it.
+              </div>
+            )}
+
+            <div className="flex gap-2">
               <input
                 type="text"
                 value={receiveCode}
-                onChange={(e) => setReceiveCode(e.target.value.toUpperCase())}
+                onChange={(e) => {
+                  setReceiveCode(e.target.value.toUpperCase());
+                  if (pendingUrlCode) setPendingUrlCode(null);
+                }}
+                autoCapitalize="characters"
+                autoCorrect="off"
+                autoComplete="off"
+                spellCheck={false}
                 placeholder="Enter code"
-                className="min-w-0 flex-1 rounded-xl border border-[#8fb3e8]/20 bg-[#0d192f] px-4 py-3 text-base font-mono uppercase tracking-wider text-[#f4f7fb] placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:text-[#8fa3c4] focus:border-[#7dd3fc]/70 focus:outline-none transition sm:text-sm"
+                className="min-w-0 flex-1 rounded-xl border border-[#8fb3e8]/20 bg-[#0d192f] px-4 py-3 text-base font-mono uppercase tracking-wider text-[#f4f7fb] placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:text-[#8fa3c4] transition focus:border-[#7dd3fc]/70 focus:outline-none sm:text-sm"
               />
               <button
                 type="submit"
                 disabled={uiState === "receiving"}
-                className="shrink-0 rounded-xl bg-[#f97316] px-5 py-3 text-sm text-white shadow-sm transition hover:bg-[#ea580c] disabled:opacity-50"
+                className="shrink-0 rounded-xl bg-[#f97316] px-5 py-3 text-sm font-medium text-white shadow-sm transition hover:bg-[#ea580c] disabled:opacity-50"
               >
                 {uiState === "receiving" ? "Opening..." : "Open"}
               </button>
-            </form>
+            </div>
 
             {retrievedTransfer ? (
-              <div className="space-y-4 rounded-xl border border-[#8fb3e8]/20 bg-[#0d192f] p-3 sm:p-5">
-                <div className="flex items-center justify-between gap-3 border-b border-[#8fb3e8]/15 pb-3 text-xs text-[#9cb0cf]">
-                  <span className="min-w-0 truncate font-mono text-[#f4f7fb]">
+              <div className="mt-6 rounded-xl border border-[#8fb3e8]/20 bg-[#091120] p-4 space-y-4">
+                <div className="flex items-center justify-between border-b border-[#8fb3e8]/10 pb-3">
+                  <span className="font-mono text-sm text-[#7dd3fc]">
                     {retrievedTransfer.code}
                   </span>
+                  {retrievedTransfer.oneTime && (
+                    <span className="text-xs bg-amber-500/10 text-amber-400 px-2 py-0.5 rounded-md">
+                      One-time (deleted from server)
+                    </span>
+                  )}
                   {timeLeft && (
-                    <span className="shrink-0 font-mono text-[#7dd3fc]/90">
+                    <span className="text-xs text-[#8fa3c4]">
                       {timeLeft} left
                     </span>
                   )}
                 </div>
 
                 {retrievedTransfer.text && (
-                  <div className="space-y-2.5">
-                    <div className="flex flex-wrap justify-end gap-2">
-                      {linkUrl && (
-                        <a
-                          href={linkUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="rounded-lg bg-[#f97316] px-3 py-1.5 text-xs text-white transition hover:bg-[#ea580c]"
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs text-[#8fa3c4]">Text / Link</span>
+                      <div className="flex gap-2">
+                        {linkUrl && (
+                          <a
+                            href={linkUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="rounded-lg bg-[#7dd3fc] px-3 py-1.5 text-xs font-medium text-[#0d192f] transition hover:bg-[#67e8f9]"
+                          >
+                            Open link
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopy(retrievedTransfer.text ?? "", "Text")
+                          }
+                          className="rounded-lg border border-[#8fb3e8]/25 bg-[#193158] px-3 py-1.5 text-xs text-[#f4f7fb] transition hover:bg-[#234173]"
                         >
-                          Open link
-                        </a>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleCopy(retrievedTransfer.text ?? "", "Text")
-                        }
-                        className="rounded-lg border border-[#8fb3e8]/25 bg-[#193158] px-3 py-1.5 text-xs text-[#f4f7fb] transition hover:bg-[#234173]"
-                      >
-                        Copy text
-                      </button>
+                          Copy text
+                        </button>
+                      </div>
                     </div>
-
-                    <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-xl border border-[#8fb3e8]/15 bg-[#193158]/70 p-3.5 text-sm leading-relaxed text-[#f4f7fb]">
+                    <div className="p-3 rounded-xl bg-[#0d192f] text-sm font-mono break-all text-[#f4f7fb]">
                       {retrievedTransfer.text}
-                    </pre>
+                    </div>
                   </div>
                 )}
 
-                {retrievedTransfer.fileMeta && retrievedTransfer.downloadUrl && (
-                  <div className="flex min-w-0 items-center justify-between gap-3 rounded-xl border border-[#8fb3e8]/15 bg-[#193158]/70 p-3.5">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm text-[#f4f7fb]">
+                {retrievedTransfer.fileMeta && effectiveDownloadUrl && (
+                  <div className="flex items-center justify-between p-3 rounded-xl bg-[#0d192f]">
+                    <div className="min-w-0 mr-3">
+                      <div className="text-sm font-medium truncate text-[#f4f7fb]">
                         {retrievedTransfer.fileMeta.name}
-                      </p>
-                      <p className="mt-0.5 text-xs text-[#9cb0cf]">
+                      </div>
+                      <div className="text-xs text-[#8fa3c4]">
                         {formatBytes(retrievedTransfer.fileMeta.size)}
-                      </p>
+                      </div>
                     </div>
                     <a
-                      href={retrievedTransfer.downloadUrl}
+                      href={effectiveDownloadUrl}
                       download={retrievedTransfer.fileMeta.name}
-                      className="shrink-0 rounded-lg bg-[#f97316] px-3.5 py-2 text-xs text-white transition hover:bg-[#ea580c]"
+                      className="shrink-0 rounded-lg bg-[#f97316] px-4 py-2 text-xs font-medium text-white transition hover:bg-[#ea580c]"
                     >
                       Download
                     </a>
@@ -677,33 +742,26 @@ export function App() {
                 )}
               </div>
             ) : (
-              <div className="rounded-xl border border-[#8fb3e8]/15 bg-[#0d192f]/70 px-4 py-8 text-center text-xs text-[#9cb0cf]">
+              <div className="text-center py-8 text-sm text-[#8fa3c4]">
                 Enter a code above to see the shared text, link, or file.
               </div>
             )}
-          </section>
+          </form>
         )}
-
-        <p className="text-center text-xs leading-relaxed text-[#8fa3c4]">
-          Items are deleted automatically after 10 minutes. Connection uses
-          HTTPS.
-        </p>
       </main>
 
-      <footer className="border-t border-[#8fb3e8]/15 bg-[#193158]">
-        <div className="mx-auto flex w-full max-w-7xl flex-col items-center justify-between gap-3 px-4 py-4 text-xs text-[#b7c7df] sm:flex-row sm:px-8">
-          <span>Swofly.com</span>
-          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
-            <a href="/PRIVACY.md" className="transition hover:text-[#7dd3fc]">
-              Privacy
-            </a>
-            <a href="/SECURITY.md" className="transition hover:text-[#7dd3fc]">
-              Security
-            </a>
-            <a href="/LICENSE" className="transition hover:text-[#7dd3fc]">
-              MIT License
-            </a>
+      {/* Footer */}
+      <footer className="border-t border-[#8fb3e8]/15 bg-[#0d192f]/40 py-6 text-center text-xs text-[#8fa3c4]">
+        <div className="max-w-3xl mx-auto px-4 space-y-2">
+          <p>Items are deleted automatically after 10 minutes. Connection uses HTTPS.</p>
+          <div className="flex justify-center gap-4 text-[#d7e3f4]">
+            <a href="/privacy" className="hover:underline">Privacy</a>
+            <span>•</span>
+            <a href="/security" className="hover:underline">Security</a>
+            <span>•</span>
+            <a href="/license" className="hover:underline">MIT License</a>
           </div>
+          <p className="text-slate-500 pt-2">Swofly.com</p>
         </div>
       </footer>
     </div>
